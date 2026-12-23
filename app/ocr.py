@@ -1,11 +1,11 @@
 """화면 글자 찾기 + 읽기. onnxruntime(DirectML)으로 고정 크기 입력만 써서 빠르게 돈다."""
-import os, re, threading, time
+import os, re, threading
 import cv2
 import numpy as np
 import onnxruntime as ort
 
 HANGUL = re.compile('[가-힣ㄱ-ㅣ]')
-REC = ((160, 8), (320, 8), (640, 4), (1280, 2))       # (너비, 한 번에 읽는 줄 수)
+REC = ((320, 8), (640, 4), (1280, 2))       # (너비, 한 번에 읽는 줄 수)
 
 
 class Line:
@@ -48,26 +48,17 @@ class OCR:
             self.why = repr(e)
             self._reset(False, (960, 544))
             self._first()
-        # 덜 쓰는 크기는 뒤에서 마저 준비한다
-        threading.Thread(target=self._rest, daemon=True).start()
 
     def _reset(self, gpu, size):
-        self.gpu, self.det_size, self.dets, self.rec, self.keys = gpu, size, {}, {}, {}
+        self.gpu, self.det_size, self.dets, self.rec, self.keys, self.canvas = gpu, size, {}, {}, {}, {}
 
     def _first(self):
         self.det_for(self.det_size)
-        for n in ('en', 'ko'):
-            self.rec_for(n, 160)
-        self.rec_for('en', 320)
-
-    def _rest(self):
-        for w, _ in REC:
-            for n in ('en', 'ko'):
-                try:
-                    self.rec_for(n, w)
-                except Exception:
-                    pass
-                time.sleep(0.15)
+        if self.gpu:
+            self.det_for((640, 384))
+            self.det_for((960, 544))
+        for n, w in (('en', 320), ('ko', 320), ('en', 640)):     # 불러오는 동안 화면이 멈칫하므로 자주 쓰는 것은 시작할 때 다 해 둔다
+            self.rec_for(n, w)
 
     def _path(self, name):
         return os.path.join(self.dir, *([] if self.gpu else ['cpu']), name + '.onnx')
@@ -91,16 +82,26 @@ class OCR:
         return s
 
     # ---- 찾기
-    def find(self, img):
-        W, H = self.det_size
+    def find(self, img, area=None):
+        """area: 그 자리(x, y, w, h)만 본다. 크기가 det_for에 준비된 것이어야 한다."""
+        ax, ay = area[:2] if area else (0, 0)
+        if area:
+            img = img[ay:ay + area[3], ax:ax + area[2]]
+        W, H = size = area[2:] if area else self.det_size
         ih, iw = img.shape[:2]
         r = min(W / iw, H / ih)
         nw, nh = max(1, round(iw * r)), max(1, round(ih * r))
-        canvas = np.zeros((1, H, W, 3), np.uint8)
-        canvas[0, :nh, :nw] = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_LINEAR)
+        canvas = self.canvas.get(size)
+        if canvas is None:
+            canvas = self.canvas[size] = np.zeros((1, H, W, 3), np.uint8)
+        canvas[0, nh:] = canvas[0, :, nw:] = 0
+        if r == 1:
+            canvas[0, :nh, :nw] = img
+        else:
+            cv2.resize(img, (nw, nh), dst=canvas[0, :nh, :nw], interpolation=cv2.INTER_AREA if r < 0.7 else cv2.INTER_LINEAR)
         with self.lock:                          # 그래픽카드 모델은 한 번에 하나만 돌리거나 불러와야 한다
-            p = self.det_for(self.det_size).run(None, {'pixels': canvas})[0][0, 0][:nh, :nw]
-        m = (p > 0.3).astype(np.uint8)
+            p = self.det_for(size).run(None, {'pixels': canvas})[0][0, 0][:nh, :nw]
+        m = cv2.threshold(p, 0.3, 1, cv2.THRESH_BINARY)[1].astype(np.uint8)
         # 짧은 글씨가 조각나지 않게 옆으로 살짝 이어 붙인 뒤 덩어리를 센다
         n, _, st, _ = cv2.connectedComponentsWithStats(cv2.dilate(m, np.ones((3, 9), np.uint8)), connectivity=8)
         out = []
@@ -111,19 +112,19 @@ class OCR:
             bw, bh = x2 - bx, y2 - by
             if bw < 5 or bh < 4:
                 continue
-            area = int(m[by:y2, bx:x2].sum())
-            if bw < 5 or bh < 4 or area < 20:
+            mass = int(m[by:y2, bx:x2].sum())
+            if mass < 20:
                 continue
             reg, mk = p[by:by + bh, bx:bx + bw], m[by:by + bh, bx:bx + bw]
             if float(reg[mk > 0].mean()) < 0.5:
                 continue
-            pad = area * 1.6 / (2 * (bw + bh))      # DB 모델이 글자를 안쪽으로 줄여 찾으므로 다시 넓힌다
+            pad = mass * 1.6 / (2 * (bw + bh))      # DB 모델이 글자를 안쪽으로 줄여 찾으므로 다시 넓힌다
             x0, y0 = max(0, (bx - pad) / r), max(0, (by - pad) / r)
             x1, y1 = min(iw, (bx + bw + pad) / r), min(ih, (by + bh + pad) / r)
             w, h = int(x1 - x0), int(y1 - y0)
-            if h < 9 or w < 9 or h > ih * 0.3 or w < h * 0.6:
+            if h < 9 or w < 9 or h > (ih * 0.3 if not area else 160) or w < h * 0.6:
                 continue
-            out.append(Line(int(x0), int(y0), w, h))
+            out.append(Line(int(x0) + ax, int(y0) + ay, w, h))
         return out
 
     # ---- 읽기

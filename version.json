@@ -1,13 +1,15 @@
 {
- "version": 1,
+ "version": 2,
  "parts": "d4bb78455d35",
  "files": {
-  "app.py": "24266563514d1bb9dafa05ded037d002b159802d22333aa40cc114aa134a4508",
-  "engine.py": "ad5e08fd2e1b69933c4f13adf7a322d2d71deddfc4a7e7ecfe866d75c8662d59",
-  "ocr.py": "c6057335695bff8c6eaffe1559d94cfa0f002f878db55e653ed2f2f3ca14f625",
-  "translate.py": "1bb43b3e964babc35159106c3a61f16de31e73c8f1f08ec7e35c3a0a6a1dcd27",
+  "app.py": "eb8e5c3aa66e56b3ead35e6d98234afc9e519546073db19753dc931c299c07fa",
+  "engine.py": "7bf431d6c813defce4abd80e3b78d90e4be156a1ef33551150ea4a61d73d7b3b",
+  "ocr.py": "2c136fc0edcda154cb7677e3d73d20c200f80bb0cc92fa2ff44520c6c53ee7de",
+  "translate.py": "7d8f6319741f5eaa072b978e4a71e607c906aac25c431bc871f73941262ad895",
   "online.py": "7ab515cded08c7869cc6135aa60a63f34377be726150d26826343226eb313d81",
-  "base_words.txt": "c87f6e80f78a06b900f05266547dff6b4a8d15f20fffea689bcc7caada487a8d",
+  "gpu.py": "4b97bf5b95d60511e95e8a0825401596ce62678571aa737fb2e2109b9d6d3c46",
+  "base_words.txt": "de06f7fd1c3104beb7e6422e830e42e69bfea2f8827f42c0b579b8a0676dbbe3",
+  "words.txt": "1fe66bc2500b52c6e7b991d67efc4da5fee84bd3bbdacbca8dd3eac6c379063c",
   "icon.ico": "8d83157ab1e110588802083b7af8227fa0077e763a1c0b8c43580bc41e01de6b",
   "fonts/Jua-Regular.ttf": "769677aef240bfc3b9965f2b50748075bff885e6c6992fc591a3fb268279f898",
   "fonts/OFL-Jua.txt": "44a7c6e4c5572392ae122d3b1d8c6ba6fd640a7797e675384585d947f2773e3c"

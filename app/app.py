@@ -1,6 +1,7 @@
 """로블록스 화면 번역기"""
 import ctypes, json, os, sys, threading, time
 from ctypes import wintypes
+import numpy as np
 import win32con, win32gui
 from PySide6.QtCore import Qt, QObject, QPointF, QRect, QRectF, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QGuiApplication, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap, QRegion
@@ -109,6 +110,50 @@ def layout_text(font, text, width):
             cur = word
     lines.append(cur)
     return lines, fm
+
+
+def letters(b, family, percent):
+    """번역 글씨 그림. (그림, 왼쪽, 위) 바탕 칸의 왼쪽 위에서 잰 자리"""
+    w, h = b.bw + 4, b.bh + 2
+    big = b.lh * 0.82 * percent / 100
+    f = QFont(family)
+    def lay(size):
+        f.setPixelSize(max(1, int(size)))
+        lines, fm = layout_text(f, b.ko, w - 2 if b.lines > 1 else 1e9)
+        step = fm.height() * 0.95
+        return max(fm.horizontalAdvance(s) for s in lines) <= w + 2 and step * len(lines) <= max(h, step) + 3, lines, fm, step
+    lo, hi = 0, max(0, int(np.ceil(big - 12)))        # 칸에 들어가는 가장 큰 글씨. 1씩 줄이지 않고 반씩 좁혀 찾는다
+    while lo < hi:
+        mid = (lo + hi) // 2 if lo else 0
+        if lay(big - mid)[0]:
+            hi = mid
+        else:
+            lo = mid + 1
+    size = big - lo
+    _, lines, fm, step = lay(size)
+    path = QPainterPath()
+    top = (h - step * len(lines)) / 2 + fm.ascent() * 0.97 + b.lh * 0.05
+    for i, s in enumerate(lines):
+        sx = 0.28 * b.lh if b.align == 'left' else (w - fm.horizontalAdvance(s)) / 2
+        path.addText(sx, top + i * step, f, s)
+    fg, m = QColor(*b.fg), 4
+    r = path.boundingRect().adjusted(-m, -m, m, m).toAlignedRect()
+    img = QImage(r.size(), QImage.Format_ARGB32_Premultiplied)
+    img.fill(Qt.transparent)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.translate(-r.topLeft())
+    if fg.red() * .3 + fg.green() * .59 + fg.blue() * .11 > 95:
+        p.strokePath(path, QPen(QColor(12, 12, 18, 215), max(2.0, size * 0.13), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.fillPath(path, fg)
+    p.end()
+    return img, float(r.x()), float(r.y())
+
+
+def letters_raw(b, family, percent):
+    img, x, y = letters(b, family, percent)
+    a = np.frombuffer(img.constBits(), np.uint8).reshape(img.height(), img.bytesPerLine() // 4, 4)[:, :img.width()].copy()
+    return a, x, y
 
 
 class Editor(QFrame):
@@ -239,16 +284,19 @@ class Overlay(QWidget):
         if on == self.edit:
             return
         eng = self.app.engine
-        if on and not (eng.hwnd and eng.enabled and self.isVisible()):
+        if on and not (eng.hwnd and eng.active):
             return
+        if on:
+            i = eng.freeze()                      # 고치는 동안은 화면을 멈춘 그림으로 보여준다
+            if i is None:
+                return
         self.edit = eng.paused = on
         self.ed.hide()
         self.hover = self.drag = self.still = None
         self.done.setVisible(on)
-        if on and eng.img is not None:            # 고치는 동안은 화면을 멈춘 그림으로 보여준다
-            with eng.lock:
-                i = eng.img
-                self.still = QImage(i.tobytes(), i.shape[1], i.shape[0], i.shape[1] * 3, QImage.Format_BGR888).copy()
+        if on:
+            self.still = QImage(i.tobytes(), i.shape[1], i.shape[0], i.shape[1] * 3, QImage.Format_BGR888).copy()
+            self.set_blocks(eng.blocks)
         self.setWindowFlag(Qt.WindowDoesNotAcceptFocus, not on)
         self.show()
         self.click_through(not on)
@@ -265,11 +313,14 @@ class Overlay(QWidget):
             except Exception:
                 pass
             self.setFocus()
-        elif back:
-            try:
-                win32gui.SetForegroundWindow(eng.hwnd)
-            except Exception:
-                pass
+        else:
+            if eng.native:
+                self.hide()
+            if back:
+                try:
+                    win32gui.SetForegroundWindow(eng.hwnd)
+                except Exception:
+                    pass
         self.update()
 
     # ---- 그리기
@@ -281,34 +332,8 @@ class Overlay(QWidget):
         k = (b.ko, round(b.bw), round(b.bh), round(b.lh), b.lines, b.align, b.fg, self.app.cfg['size'])
         if k in self.cache:
             return self.cache[k]
-        w, h = b.bw + 4, b.bh + 2
-        size = b.lh * 0.82 * self.app.cfg['size'] / 100
-        f = QFont(self.app.family)
-        while True:
-            f.setPixelSize(max(1, int(size)))
-            lines, fm = layout_text(f, b.ko, w - 2 if b.lines > 1 else 1e9)
-            wide = max(fm.horizontalAdvance(s) for s in lines)
-            step = fm.height() * 0.95
-            if (wide <= w + 2 and step * len(lines) <= max(h, step) + 3) or size <= 12:
-                break
-            size -= 1
-        path = QPainterPath()
-        top = (h - step * len(lines)) / 2 + fm.ascent() * 0.97 + b.lh * 0.05
-        for i, s in enumerate(lines):
-            sx = 0.28 * b.lh if b.align == 'left' else (w - fm.horizontalAdvance(s)) / 2
-            path.addText(sx, top + i * step, f, s)
-        fg, m = QColor(*b.fg), 4
-        r = path.boundingRect().adjusted(-m, -m, m, m).toAlignedRect()
-        img = QImage(r.size(), QImage.Format_ARGB32_Premultiplied)
-        img.fill(Qt.transparent)
-        p = QPainter(img)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.translate(-r.topLeft())
-        if fg.red() * .3 + fg.green() * .59 + fg.blue() * .11 > 95:
-            p.strokePath(path, QPen(QColor(12, 12, 18, 215), max(2.0, size * 0.13), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        p.fillPath(path, fg)
-        p.end()
-        out = (QPixmap.fromImage(img), float(r.x()), float(r.y()), w)
+        img, x, y = letters(b, self.app.family, self.app.cfg['size'])
+        out = (QPixmap.fromImage(img), x, y, b.bw + 4)
         if len(self.cache) > 600:
             self.cache.clear()
         self.cache[k] = out
@@ -563,7 +588,8 @@ class App:
         if self.net.owner:
             self.tr.on_share = self.net.later
         self.started = time.time()
-        self.engine = Engine(os.path.join(RES, 'models'), self.tr, self.cfg, self.bus.blocks.emit, title, self.bus.moved.emit)
+        self.engine = Engine(os.path.join(RES, 'models'), self.tr, self.cfg, self.bus.blocks.emit, title, self.bus.moved.emit,
+                             lambda b: letters_raw(b, self.family, self.cfg['size']))
         self.bus.blocks.connect(self.on_blocks)
         self.bus.words.connect(self.on_words)
         self.bus.net.connect(self.on_net)
@@ -615,8 +641,7 @@ class App:
         self.timer.stop()
         self.overlay.hide()
         self.engine.quit = True
-        if self.engine.cap:
-            self.engine.cap.stop()
+        self.engine.join(1)
         self.tr.flush()
         self.tray.hide()
         self.qt.processEvents()
@@ -631,7 +656,7 @@ class App:
     def set_cfg(self, k, v):
         self.cfg[k] = v
         self.cfg.save()
-        self.overlay.update()
+        self.engine.rebuild()
 
     def on_blocks(self, _):
         blocks = self.engine.blocks                       # 늦게 도착한 옛 목록을 쓰지 않는다
@@ -639,7 +664,6 @@ class App:
 
     def on_moved(self):
         e = self.engine
-        e.posted = False
         at = e.at
         self.overlay.repaint_changed()
         self.qt.sendPostedEvents(self.overlay)            # 다음 차례를 기다리지 않고 바로 그린다
@@ -678,7 +702,8 @@ class App:
         if ctypes.windll.kernel32.WaitForSingleObject(self.show_ev, 0) == 0:
             self.show_main()
         self.hot.want = bool(game and (fg == e.hwnd or ours))
-        if e.visible and e.enabled:
+        e.under = me if under else 0
+        if e.visible and e.enabled and (self.overlay.edit or not e.native):
             self.overlay.follow(client_rect(e.hwnd), me if under else 0)
             if not self.overlay.isVisible():
                 self.overlay.show()
@@ -705,6 +730,7 @@ def check(path):
     app = App()
     app.timer.stop()
     e, log = app.engine, []
+    app.cfg['layer'] = 1                          # 맨 뒤에 둬서 보이지 않게
     e.visible = True
     t0 = time.time()
     while time.time() - t0 < 14:
@@ -713,7 +739,7 @@ def check(path):
         if e.cycle and (not log or log[-1] != round(e.cycle, 3)):
             log.append(round(e.cycle, 3))
     with open(path, 'w', encoding='utf-8') as f:
-        json.dump({'status': e.status, 'gpu': getattr(getattr(e, 'ocr', None), 'gpu', None), 'font': app.family, 'frames': e.cap.n if e.cap else 0, 'follow_ms': round(e.follow_ms, 2), 'memory': e.memory.n,
+        json.dump({'status': e.status, 'gpu': getattr(getattr(e, 'ocr', None), 'gpu', None), 'font': app.family, 'frames': e.scr.n if e.scr else 0, 'native': e.native, 'scans': e.scans, 'follow_ms': round(e.follow_ms, 2), 'memory': e.memory.n,
                    'cycle': log, 'tracks': len(e.tracks), 'text': [(b.en, b.ko) for b in e.blocks]}, f, ensure_ascii=False)
     os._exit(0)
 
