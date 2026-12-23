@@ -143,7 +143,7 @@ def letters(b, family, percent):
     p = QPainter(img)
     p.setRenderHint(QPainter.Antialiasing)
     p.translate(-r.topLeft())
-    if fg.red() * .3 + fg.green() * .59 + fg.blue() * .11 > 95:
+    if b.line:
         p.strokePath(path, QPen(QColor(12, 12, 18, 215), max(2.0, size * 0.13), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
     p.fillPath(path, fg)
     p.end()
@@ -329,7 +329,7 @@ class Overlay(QWidget):
 
     def fit(self, b):
         """번역 글씨를 그림으로 미리 만들어 둔다. 움직일 때는 자리만 옮겨 그린다."""
-        k = (b.ko, round(b.bw), round(b.bh), round(b.lh), b.lines, b.align, b.fg, self.app.cfg['size'])
+        k = (b.ko, round(b.bw), round(b.bh), round(b.lh), b.lines, b.align, b.fg, b.line, self.app.cfg['size'])
         if k in self.cache:
             return self.cache[k]
         img, x, y = letters(b, self.app.family, self.app.cfg['size'])

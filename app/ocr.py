@@ -57,7 +57,7 @@ class OCR:
         if self.gpu:
             self.det_for((640, 384))
             self.det_for((960, 544))
-        for n, w in (('en', 320), ('ko', 320), ('en', 640)):     # 불러오는 동안 화면이 멈칫하므로 자주 쓰는 것은 시작할 때 다 해 둔다
+        for n, w in (('en', 320), ('ko', 320), ('en', 640), ('ko', 640), ('en', 1280)):     # 불러오는 동안 화면이 멈칫하므로 자주 쓰는 것은 시작할 때 다 해 둔다
             self.rec_for(n, w)
 
     def _path(self, name):
@@ -135,6 +135,7 @@ class OCR:
             h, w = c.shape[:2]
             tw = max(8, int(w * 48 / h))
             b = next((v for v, _ in REC if tw <= v), REC[-1][0])
+            b = min(b, 640) if name == 'ko' else b
             groups.setdefault(b, []).append((i, min(tw, b)))
         for b, size in REC:
             items = groups.get(b, [])

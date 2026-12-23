@@ -164,27 +164,37 @@ V box(uint v : SV_VertexID, uint i : SV_InstanceID) {
     V o; o.p = float4(s.x / size.x * 2 - 1, 1 - s.y / size.y * 2, 0, 1); o.q = q; o.i = i;
     return o;
 }
+float3 pick(float2 p, Item t) {
+    // opt.zw: 그림을 가져올 자리와 그릴 자리의 차이
+    float3 c = game.Load(int3(clamp(p - t.opt.zw, 0, size - 1) + off, 0)).rgb;
+    return t.med.a > 0.5 && any(abs(c - t.med.rgb) > 0.133) ? t.med.rgb : c;      // 바탕이 한 가지 색이면 튀는 색(옆 글씨)은 뺀다
+}
 float3 edge(float x, float y, Item t) {
-    // 위나 아래 가장자리 색을 옆으로 부드럽게 섞는다. 바탕이 한 가지 색이면 튀는 색(옆 글씨)은 뺀다.
-    float3 sum = 0; float x0 = max(t.at.x, 0), x1 = min(t.at.x + t.at.z, size.x) - 1;
-    [unroll] for (int k = -4; k <= 4; k++) {
-        float2 p = float2(clamp(x + k * 3.5, x0, x1), clamp(y, 0, size.y - 1));
-        float3 c = game.Load(int3(p + off, 0)).rgb;
-        if (t.med.a > 0.5 && any(abs(c - t.med.rgb) > 0.133)) c = t.med.rgb;
-        sum += c;
-    }
+    float3 sum = 0; float x0 = t.at.x, x1 = t.at.x + t.at.z - 1;
+    [unroll] for (int k = -4; k <= 4; k++) sum += pick(float2(clamp(x + k * 3.5, x0, x1), y), t);
     return sum / 9;
+}
+float3 side(float x, float y, Item t) {
+    float3 sum = 0; float y0 = t.at.y, y1 = t.at.y + t.at.w - 1;
+    [unroll] for (int k = -2; k <= 2; k++) sum += pick(float2(x, clamp(y + k, y0, y1)), t);
+    return sum / 5;
 }
 float4 paint(V v) : SV_Target {
     Item t = items[v.i];
-    if (t.opt.x > 0.5) return atlas.Sample(lin, (t.uv.xy + v.q * t.uv.zw) / 2048);
-    float2 p = v.q * t.at.zw;
-    float3 a = (edge(v.p.x, t.at.y - 1, t) + edge(v.p.x, t.at.y - 2, t)) / 2;
-    float3 b = (edge(v.p.x, t.at.y + t.at.w, t) + edge(v.p.x, t.at.y + t.at.w + 1, t)) / 2;
-    float2 d = min(p, t.at.zw - p);
+    if (t.opt.x > 0.5 && t.opt.x < 1.5) return atlas.Sample(lin, (t.uv.xy + v.q * t.uv.zw) / 2048);
+    float2 p = v.q * t.at.zw, d = min(p, t.at.zw - p);
     float r = 4, m = d.x < r && d.y < r ? r - length(r - d) : min(d.x, d.y);      // 둥근 모서리, 끝은 부드럽게
     float w = saturate(m / t.opt.y);
-    return float4(lerp(a, b, v.q.y) * w, w);
+    if (t.opt.x > 1.5) return float4(game.Load(int3(clamp(v.p.xy - t.opt.zw, 0, size - 1) + off, 0)).rgb * w, w);      // 게임 화면 그대로
+    float3 a, b; float s;
+    if (t.uv.x > 0.5) {
+        a = (side(t.at.x - 1, v.p.y, t) + side(t.at.x - 2, v.p.y, t)) / 2;
+        b = (side(t.at.x + t.at.z, v.p.y, t) + side(t.at.x + t.at.z + 1, v.p.y, t)) / 2; s = v.q.x;
+    } else {
+        a = (edge(v.p.x, t.at.y - 1, t) + edge(v.p.x, t.at.y - 2, t)) / 2;
+        b = (edge(v.p.x, t.at.y + t.at.w, t) + edge(v.p.x, t.at.y + t.at.w + 1, t)) / 2; s = v.q.y;
+    }
+    return float4(lerp(a, b, s) * w, w);
 }
 '''
 
