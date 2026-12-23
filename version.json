@@ -1,0 +1,15 @@
+{
+ "version": 1,
+ "parts": "d4bb78455d35",
+ "files": {
+  "app.py": "24266563514d1bb9dafa05ded037d002b159802d22333aa40cc114aa134a4508",
+  "engine.py": "ad5e08fd2e1b69933c4f13adf7a322d2d71deddfc4a7e7ecfe866d75c8662d59",
+  "ocr.py": "c6057335695bff8c6eaffe1559d94cfa0f002f878db55e653ed2f2f3ca14f625",
+  "translate.py": "1bb43b3e964babc35159106c3a61f16de31e73c8f1f08ec7e35c3a0a6a1dcd27",
+  "online.py": "7ab515cded08c7869cc6135aa60a63f34377be726150d26826343226eb313d81",
+  "base_words.txt": "c87f6e80f78a06b900f05266547dff6b4a8d15f20fffea689bcc7caada487a8d",
+  "icon.ico": "8d83157ab1e110588802083b7af8227fa0077e763a1c0b8c43580bc41e01de6b",
+  "fonts/Jua-Regular.ttf": "769677aef240bfc3b9965f2b50748075bff885e6c6992fc591a3fb268279f898",
+  "fonts/OFL-Jua.txt": "44a7c6e4c5572392ae122d3b1d8c6ba6fd640a7797e675384585d947f2773e3c"
+ }
+}
