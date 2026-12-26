@@ -13,7 +13,7 @@ ids = itertools.count(1)
 SPEED = {'빠름': (0.12, (1600, 896), 0.0, 0.2), '보통': (0.25, (1600, 896), 0.004, 0.15), '가벼움': (0.6, (1280, 736), 0.02, 0.06)}
 PATCH = ((640, 384), (960, 544))                          # 조금만 바뀌었을 때 그 자리만 보는 크기
 TILE = 16
-BUILD = 3                                                 # 그리는 방식이 바뀌면 올린다. 앞 방식에서 꺼졌던 기록은 버린다
+BUILD = 4                                                 # 그리는 방식이 바뀌면 올린다. 앞 방식에서 꺼졌던 기록은 버린다
 
 
 def exe_of(hwnd):
@@ -578,7 +578,10 @@ class Engine(threading.Thread):
                 win32gui.SetWindowPos(me, -2, *r, 0x10 | 0x4000)
                 win32gui.SetWindowPos(me, self.under, *r, 0x10 | 0x4000)
             else:
-                win32gui.SetWindowPos(me, self.cfg.get('layer', -1), *r, 0x10 | 0x4000)
+                at = self.cfg.get('layer', -1)
+                win32gui.SetWindowPos(me, at, *r, 0x10 | 0x4000)
+                if at == -1 and not win32gui.GetWindowLong(me, -20) & 8:      # 윈도우가 올렸다고 하고 안 올릴 때가 있다
+                    win32gui.SetWindowPos(me, -1, *r, 0x10 | 0x200)
             if first:
                 self.scr.paint(np.zeros((0, 16), np.float32))
                 win32gui.ShowWindow(me, 8)

@@ -50,6 +50,10 @@ class SAMPLER(Structure):
     _fields_ = [('filter', U), ('u', U), ('v', U), ('w', U), ('bias', F), ('aniso', U), ('cmp', U), ('border', F * 4), ('lo', F), ('hi', F)]
 
 
+class SHOT(Structure):
+    _fields_ = [('at', c_int64), ('mouse', c_int64), ('n', U), ('coalesced', I), ('masked', I), ('x', c_long), ('y', c_long), ('shown', I), ('meta', U), ('shape', U)]
+
+
 class RTB(Structure):
     _fields_ = [(n, U) for n in ('on', 'src', 'dst', 'op', 'srca', 'dsta', 'opa', 'mask')]
 
@@ -215,7 +219,7 @@ class Window:
             wc.hInstance, wc.lpszClassName = win32api.GetModuleHandle(None), 'RobloxTranslatorScreen%d' % id(self)
             wc.lpfnWndProc = {win32con.WM_NCHITTEST: lambda *a: -1, win32con.WM_MOUSEACTIVATE: lambda *a: 3}
             win32gui.RegisterClass(wc)
-            ex = win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT | win32con.WS_EX_NOACTIVATE | win32con.WS_EX_TOOLWINDOW | 0x00200000
+            ex = win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT | win32con.WS_EX_NOACTIVATE | win32con.WS_EX_TOOLWINDOW | win32con.WS_EX_TOPMOST | 0x00200000
             self.hwnd = win32gui.CreateWindowEx(ex, wc.lpszClassName, 'RobloxTranslatorOverlay', win32con.WS_POPUP, 0, 0, 16, 16, 0, 0, wc.hInstance, None)
             win32gui.SetLayeredWindowAttributes(self.hwnd, 0, 255, win32con.LWA_ALPHA)
         finally:
@@ -254,10 +258,17 @@ class Screen:
         self.made, self.views, self.slots, self.shelf, self.color_ready = {}, {}, {}, [0, 0, 0], None
         self.clock, self.bufs, self.paper, self.times = threading.Lock(), [], None, deque(maxlen=12)
         self.turned = 0
+        self.desk, self.dup, self.last, self.eye, self.desk_at, self.desk_lock = None, None, None, None, 0.0, threading.Lock()
         try:
             self._device()
             self._capture()
             self._overlay()
+            if self.desk:
+                try:
+                    self._watch()
+                except OSError:                                # 안 되면 테두리가 보여도 창을 직접 받는다
+                    self._undesk()
+                    self._begin()
         except Exception:
             self.stop()
             raise
@@ -323,13 +334,22 @@ class Screen:
         self.hook, token = Arrived(self.new), c_int64()
         method(8, P, P)(self.pool, self.hook.ptr, byref(token))
         self.session = out(method(10, P, PP), self.pool, self.item)
-        for iid, on in (('2C39AE40-7D2E-5044-804E-8B6799D4CF9E', 0), ('F2CDD966-22AE-5EA1-9596-3A289344C3BE', 0)):      # 마우스 커서, 노란 테두리
+        if not self._borderless():                            # 윈도우 10은 게임 둘레에 노란 테두리를 두르고 끌 수도 없다. 바탕화면에서 받는다
             try:
-                s = ask(self.session, iid)
-                method(7, c_byte)(s, on)
-                release_(s)
+                self._desktop()
             except OSError:
-                pass
+                self._undesk()
+        free(inter, st, insp)
+        if not self.desk:
+            self._begin()
+
+    def _begin(self):
+        try:
+            s = ask(self.session, '2C39AE40-7D2E-5044-804E-8B6799D4CF9E')      # 마우스 커서
+            method(7, c_byte)(s, 0)
+            release_(s)
+        except OSError:
+            pass
         try:
             s = ask(self.session, '67C0EA62-1F85-5061-925A-239BE0AC09CB')      # 그냥 두면 1초에 60번까지만 준다
             method(7, c_int64)(s, 10000)
@@ -337,7 +357,124 @@ class Screen:
         except OSError:
             pass
         method(6)(self.session)
-        free(inter, st, insp)
+
+    def _borderless(self):
+        """창 둘레의 테두리를 끈다. 정말 꺼졌는지 돌려준다."""
+        for again in (0, 1):
+            try:
+                s = ask(self.session, 'F2CDD966-22AE-5EA1-9596-3A289344C3BE')
+            except OSError:
+                return False
+            try:
+                on = c_byte(1)
+                method(7, c_byte)(s, 0)
+                method(6, P)(s, byref(on))
+                if not on.value:
+                    return True
+            except OSError:
+                pass
+            finally:
+                release_(s)
+            if not again:
+                self._permit()
+        return False
+
+    @staticmethod
+    def _permit():
+        """테두리 없이 받아도 되는지 윈도우에 물어본다."""
+        f = op = info = None
+        try:
+            f = factory('Windows.Graphics.Capture.GraphicsCaptureAccess', '743ED370-06EC-5040-A58A-901F0F757095')
+            op = out(method(6, I, PP), f, 0)
+            info, st, end = ask(op, '00000036-0000-0000-C000-000000000046'), I(0), time.perf_counter() + 1
+            while not st.value and time.perf_counter() < end:
+                method(7, P)(info, byref(st))
+                time.sleep(0.01)
+        except OSError:
+            pass
+        finally:
+            free(info, op, f)
+
+    # ---- 바탕화면에서 받기 (테두리를 끌 수 없는 윈도우)
+    def _desktop(self):
+        if sys.getwindowsversion().build < 19041:             # 번역 창을 빼고 받는 기능이 없으면 번역을 다시 읽게 된다
+            raise OSError('old windows')
+        self.mon = ctypes.windll.user32.MonitorFromWindow(wintypes.HWND(self.hwnd), 2)
+        adapter = out(method(7, PP), self.dxgi)
+        try:
+            for i in range(16):
+                o = P()
+                method(7, U, PP)(adapter, i, byref(o))        # 더 없으면 오류가 난다
+                d = (c_byte * 96)()
+                try:
+                    method(7, P)(o, byref(d))
+                    if (ctypes.cast(ctypes.addressof(d) + 88, POINTER(P))[0] or 0) & 0xFFFFFFFF == self.mon & 0xFFFFFFFF:
+                        x0, y0, x1, y1 = (ctypes.cast(ctypes.addressof(d) + 64, POINTER(c_long))[k] for k in range(4))
+                        self.screen, self.desk = ask(o, '00CDDEA8-939B-4B83-A340-A685226666CC'), (x0, y0, x1, y1)
+                        self._duplicate()
+                        self.last = self._tex(x1 - x0, y1 - y0, 87, 0, 8)
+                        return
+                finally:
+                    release_(o)
+            raise OSError('monitor')
+        finally:
+            release_(adapter)
+
+    def _duplicate(self):
+        free(self.dup)
+        self.dup = None
+        self.dup = out(method(22, P, PP), self.screen, self.dev)
+
+    def _undesk(self):
+        free(self.dup, self.last, getattr(self, 'screen', None))
+        self.desk = self.dup = self.last = self.screen = None
+
+    def _watch(self):
+        user = ctypes.windll.user32
+        user.SetWindowDisplayAffinity(wintypes.HWND(self.win.hwnd), 0x11)      # 번역 창은 빼고 받는다
+        was = U(0)
+        user.GetWindowDisplayAffinity(wintypes.HWND(self.win.hwnd), byref(was))
+        if was.value != 0x11:
+            raise OSError('affinity')
+        self.eye = threading.Thread(target=self._look, daemon=True)
+        self.eye.start()
+
+    def _look(self):
+        """바탕화면이 바뀔 때마다 마지막 그림을 옮겨 둔다."""
+        lost, tick = 0, c_int64()
+        ctypes.windll.kernel32.QueryPerformanceFrequency(byref(tick))
+        while not self.closed:
+            if self.idle:                                      # 게임이 뒤에 있으면 쉰다. 다시 부르면 그동안 바뀐 것을 한꺼번에 준다
+                time.sleep(0.03)
+                continue
+            try:
+                if not self.dup:
+                    self._duplicate()
+                info, res = SHOT(), P()
+                acquire(self.dup, 0, byref(info), byref(res))      # 여기서 기다리면 그동안 그리기까지 막힌다
+                lost = 0
+                try:
+                    if info.at:                                # 0이면 마우스만 움직인 것
+                        tex = ask(res, '6F15AAF2-D208-4E89-9AB4-489535D34F9C')
+                        with self.desk_lock:
+                            copy_all(self.ctx, self.last, tex)
+                            self.desk_at = info.at / tick.value
+                        release_(tex)
+                        self.new.set()
+                finally:
+                    release_(res)
+                    method(14)(self.dup)
+            except OSError as e:
+                if (e.winerror or 0) & 0xFFFFFFFF == 0x887A0027:                # 아직 바뀐 것이 없다
+                    time.sleep(0.002)
+                    continue
+                lost += 1                                      # 화면 설정이 바뀌거나 잠금 화면이 떴다
+                free(self.dup)
+                self.dup = None
+                if lost > 20:
+                    self.closed = True
+                    self.new.set()
+                time.sleep(0.1)
 
     def _overlay(self):
         self.win = Window()
@@ -380,6 +517,8 @@ class Screen:
     # ---- 화면 받기
     def grab(self, origin, rect):
         """가장 새로운 화면의 흑백 그림. 없으면 None"""
+        if self.desk:
+            return self._grab_desk(rect)
         frame, t = None, c_int64()
         while True:
             f = P()
@@ -406,42 +545,56 @@ class Screen:
             method3(acc, byref(TEX2D), byref(tex))
             try:
                 dx, dy = max(0, rect[0] - origin[0]), max(0, rect[1] - origin[1])
-                w, h = min(rect[2], sz.w - dx), min(rect[3], sz.h - dy)
-                if w < 50 or h < 50:
-                    return None
-                if self.size != (w, h):
-                    with self.clock:
-                        self.color_ready = None
-                        self._resize(w, h)
-                m, c = self.made, self.ctx
-                copy_box(c, m['frame'], 0, 0, 0, 0, tex, 0, byref(BOX(dx, dy, 0, dx + w, dy + h, 1)))
-                self._const(w, h)
-                rtv, srv, cb = (P * 1)(m['gray_r']), (P * 1)(m['frame_v']), (P * 1)(self.cb)
-                targets(c, 1, rtv, None)
-                viewport(c, 1, byref(VIEW(0, 0, w, h, 0, 1)))
-                blend(c, None, None, 0xFFFFFFFF)
-                vs_set(c, self.shader['full'], None, 0)
-                ps_set(c, self.shader['gray'], None, 0)
-                ps_srv(c, 0, 1, srv)
-                ps_cb(c, 0, 1, cb)
-                topology(c, 4)
-                draw(c, 3, 0)
-                targets(c, 1, (P * 1)(None), None)
-                copy_all(c, m['read'], m['gray'])
-                p = MAPPED()
-                map_(c, m['read'], 0, 1, 0, byref(p))
-                G = next((b for b in self.bufs if sys.getrefcount(b) <= 3 and b.shape == (h, w)), None)      # 다 쓴 그림 자리를 다시 쓴다
-                if G is None:
-                    G = np.empty((h, w), np.uint8)
-                    self.bufs = [b for b in self.bufs if b.shape == (h, w)][-7:] + [G]
-                np.copyto(G, np.ctypeslib.as_array(ctypes.cast(p.data, POINTER(ctypes.c_uint8)), (h, p.row))[:, :w])
-                unmap(c, m['read'], 0)
-                self.at, self.n = t.value / 1e7, self.n + 1
-                return G
+                return self._gray(tex, dx, dy, min(rect[2], sz.w - dx), min(rect[3], sz.h - dy), t.value / 1e7)
             finally:
                 free(tex, acc, surf)
         finally:
             self._drop(frame)
+
+    def _grab_desk(self, rect):
+        if ctypes.windll.user32.MonitorFromWindow(wintypes.HWND(self.hwnd), 2) != self.mon:      # 다른 모니터로 옮겼으면 처음부터 다시
+            self.closed = True
+            return None
+        x0, y0, x1, y1 = self.desk
+        with self.desk_lock:
+            if self.desk_at == self.at:
+                return None
+            self.times.append(self.desk_at)
+            dx, dy = max(0, rect[0] - x0), max(0, rect[1] - y0)
+            return self._gray(self.last, dx, dy, min(rect[2], x1 - x0 - dx), min(rect[3], y1 - y0 - dy), self.desk_at)
+
+    def _gray(self, tex, dx, dy, w, h, at):
+        if w < 50 or h < 50:
+            return None
+        if self.size != (w, h):
+            with self.clock:
+                self.color_ready = None
+                self._resize(w, h)
+        m, c = self.made, self.ctx
+        copy_box(c, m['frame'], 0, 0, 0, 0, tex, 0, byref(BOX(dx, dy, 0, dx + w, dy + h, 1)))
+        self._const(w, h)
+        rtv, srv, cb = (P * 1)(m['gray_r']), (P * 1)(m['frame_v']), (P * 1)(self.cb)
+        targets(c, 1, rtv, None)
+        viewport(c, 1, byref(VIEW(0, 0, w, h, 0, 1)))
+        blend(c, None, None, 0xFFFFFFFF)
+        vs_set(c, self.shader['full'], None, 0)
+        ps_set(c, self.shader['gray'], None, 0)
+        ps_srv(c, 0, 1, srv)
+        ps_cb(c, 0, 1, cb)
+        topology(c, 4)
+        draw(c, 3, 0)
+        targets(c, 1, (P * 1)(None), None)
+        copy_all(c, m['read'], m['gray'])
+        p = MAPPED()
+        map_(c, m['read'], 0, 1, 0, byref(p))
+        G = next((b for b in self.bufs if sys.getrefcount(b) <= 3 and b.shape == (h, w)), None)      # 다 쓴 그림 자리를 다시 쓴다
+        if G is None:
+            G = np.empty((h, w), np.uint8)
+            self.bufs = [b for b in self.bufs if b.shape == (h, w)][-7:] + [G]
+        np.copyto(G, np.ctypeslib.as_array(ctypes.cast(p.data, POINTER(ctypes.c_uint8)), (h, p.row))[:, :w])
+        unmap(c, m['read'], 0)
+        self.at, self.n = at, self.n + 1
+        return G
 
     @staticmethod
     def _drop(frame):
@@ -551,6 +704,9 @@ class Screen:
         self.shown = n
 
     def stop(self):
+        self.closed = True
+        if self.eye:
+            self.eye.join(2)
         with self.clock:
             self.closed, self.color_ready = True, None
             for o in (self.session, self.pool):
@@ -565,10 +721,12 @@ class Screen:
             free(*self.made.values())
             self.made = {}
             get = lambda *names: [getattr(self, n, None) for n in names]
+            self._undesk()
             free(*get('target', 'visual', 'swap', 'dcomp', 'session', 'pool', 'item', 'rt_dev', 'items_v', 'items', 'atlas_v', 'atlas', 'cb', 'mix', 'sampler'))
             free(*getattr(self, 'shader', {}).values(), *get('dxgi', 'ctx', 'dev'))
             self.swap = None
 
 
+acquire = method(8, U, P, PP)
 TEX2D = GUID('6F15AAF2-D208-4E89-9AB4-489535D34F9C')
 method3, method6, method7, method8, method8uu = method(3, P, PP), method(6, PP), method(7, P), method(8, P), method(8, U, U)
